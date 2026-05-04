@@ -1,0 +1,93 @@
+name: Build calcom-api
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Dockerfile'
+      - '.github/workflows/build.yml'
+      - 'CALCOM_VERSION'
+  workflow_dispatch:
+    inputs:
+      calcom_ref:
+        description: 'Cal.com git ref (branch, tag, or commit SHA) to build from'
+        required: false
+        default: ''
+  schedule:
+    # Lundi 6h UTC : check upstream Cal.com weekly. Builds only fire when CALCOM_VERSION changes.
+    - cron: '0 6 * * 1'
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository_owner }}/calcom-api
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout this repo (Dockerfile + workflow)
+        uses: actions/checkout@v4
+
+      - name: Determine Cal.com ref to build
+        id: ref
+        run: |
+          if [ -n "${{ inputs.calcom_ref }}" ]; then
+            echo "ref=${{ inputs.calcom_ref }}" >> "$GITHUB_OUTPUT"
+            echo "tag=${{ inputs.calcom_ref }}" >> "$GITHUB_OUTPUT"
+          elif [ -f CALCOM_VERSION ]; then
+            REF=$(cat CALCOM_VERSION | tr -d '[:space:]')
+            echo "ref=$REF" >> "$GITHUB_OUTPUT"
+            echo "tag=$REF" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=main" >> "$GITHUB_OUTPUT"
+            echo "tag=latest" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Clone Cal.com source at ${{ steps.ref.outputs.ref }}
+        run: |
+          git clone --depth 1 --branch "${{ steps.ref.outputs.ref }}" \
+            https://github.com/calcom/cal.com.git calcom-source
+          echo "Cloned $(du -sh calcom-source | cut -f1)"
+
+      - name: Apply patched Dockerfile
+        run: |
+          cp Dockerfile calcom-source/apps/api/v2/Dockerfile
+          echo "--- Patched Dockerfile head ---"
+          head -20 calcom-source/apps/api/v2/Dockerfile
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v5
+        with:
+          context: ./calcom-source
+          file: ./calcom-source/apps/api/v2/Dockerfile
+          # AMD64 only — matches Cédric's web container (calcom/cal.com:latest)
+          # which runs as amd64 via Rosetta on Mac Mini M1.
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.ref.outputs.tag }}
+          build-args: |
+            DATABASE_URL=postgresql://placeholder:placeholder@placeholder:5432/calcom
+            DATABASE_DIRECT_URL=postgresql://placeholder:placeholder@placeholder:5432/calcom
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Echo image URL
+        run: |
+          echo "✅ Image disponible : ghcr.io/${{ env.IMAGE_NAME }}:latest"
+          echo "                     ghcr.io/${{ env.IMAGE_NAME }}:${{ steps.ref.outputs.tag }}"

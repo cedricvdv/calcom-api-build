@@ -1,0 +1,9 @@
+# Cloned during build
+calcom-source/
+
+# OS
+.DS_Store
+
+# Editor
+.vscode/
+.idea/
